@@ -31,9 +31,9 @@ The reusable audio engine is also a Swift package: `swift build` and `swift test
 
 ### Releases
 
-Download `FadeOut.app.zip` from this repository's Releases page when the first signed release is published. The release workflow also makes an unsigned universal build artifact for maintainers. Homebrew cask `fade-out` is planned and is not available yet.
+Download the latest unsigned universal DMG from the [GitHub Releases page](https://github.com/Leon-Bishop/fade-out/releases/latest). Homebrew cask `fade-out` is planned and is not available yet.
 
-An unsigned universal macOS DMG is provided with the GitHub release. The app is not signed or notarized, so macOS may require explicit approval to open it; it should not be presented as a signed public release.
+The app is not signed or notarized, so macOS may require explicit approval to open it; it should not be presented as a signed public release.
 
 ## How it works
 

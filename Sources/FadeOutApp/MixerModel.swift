@@ -47,7 +47,7 @@ final class MixerModel: ObservableObject {
         selectedOutputUID = ""
         followsSystemOutput = true
         settings.outputDeviceUID = nil
-        launchAtLogin = SMAppService.mainApp.status == .enabled
+        launchAtLogin = SMAppService.mainApp.status == .enabled || fallbackLoginItemIsInstalled
         if let previewRows {
             rows = previewRows
             return
@@ -347,14 +347,69 @@ final class MixerModel: ObservableObject {
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {
-        do {
-            if enabled { try SMAppService.mainApp.register() }
-            else { try SMAppService.mainApp.unregister() }
-            launchAtLogin = SMAppService.mainApp.status == .enabled
-        } catch {
-            errorMessage = error.localizedDescription
-            launchAtLogin = SMAppService.mainApp.status == .enabled
+        if enabled {
+            do {
+                try SMAppService.mainApp.register()
+                launchAtLogin = SMAppService.mainApp.status != .notRegistered
+                errorMessage = nil
+            } catch {
+                // Some Intel Macs reject SMAppService registration for locally or
+                // ad-hoc signed builds. A per-user LaunchAgent provides the same
+                // behaviour without requiring architecture-specific permission.
+                do {
+                    try installFallbackLoginItem()
+                    launchAtLogin = true
+                    errorMessage = nil
+                    logger.notice("Using LaunchAgent fallback for launch at login: \(error.localizedDescription, privacy: .public)")
+                } catch {
+                    errorMessage = error.localizedDescription
+                    launchAtLogin = false
+                }
+            }
+        } else {
+            do {
+                if SMAppService.mainApp.status != .notRegistered {
+                    try SMAppService.mainApp.unregister()
+                }
+                try removeFallbackLoginItem()
+                launchAtLogin = false
+                errorMessage = nil
+            } catch {
+                errorMessage = error.localizedDescription
+                launchAtLogin = SMAppService.mainApp.status != .notRegistered || fallbackLoginItemIsInstalled
+            }
         }
+    }
+
+    private var fallbackLoginItemURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents", isDirectory: true)
+            .appendingPathComponent("com.howldev.fadeout.launch-at-login.plist")
+    }
+
+    private var fallbackLoginItemIsInstalled: Bool {
+        FileManager.default.fileExists(atPath: fallbackLoginItemURL.path)
+    }
+
+    private func installFallbackLoginItem() throws {
+        let url = fallbackLoginItemURL
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        let propertyList: [String: Any] = [
+            "Label": "com.howldev.fadeout.launch-at-login",
+            "ProgramArguments": ["/usr/bin/open", "-gj", "-b", "com.howldev.fadeout"],
+            "RunAtLoad": true,
+            "LimitLoadToSessionType": "Aqua"
+        ]
+        let data = try PropertyListSerialization.data(fromPropertyList: propertyList,
+                                                      format: .xml,
+                                                      options: 0)
+        try data.write(to: url, options: .atomic)
+    }
+
+    private func removeFallbackLoginItem() throws {
+        guard fallbackLoginItemIsInstalled else { return }
+        try FileManager.default.removeItem(at: fallbackLoginItemURL)
     }
 
     private func syncAudio() {
