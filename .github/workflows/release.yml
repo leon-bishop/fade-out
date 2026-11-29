@@ -20,21 +20,34 @@ jobs:
         run: |
           xcodebuild -project FadeOut.xcodeproj -scheme "FadeOut App" -configuration Release \
             -derivedDataPath DerivedData ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
+            MARKETING_VERSION="${GITHUB_REF_NAME#v}" CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
             CODE_SIGNING_ALLOWED=NO build
+          codesign --force --deep --sign - --requirements Config/FadeOut.requirements \
+            DerivedData/Build/Products/Release/FadeOut.app
           lipo -archs DerivedData/Build/Products/Release/FadeOut.app/Contents/MacOS/FadeOut
+          codesign --verify --deep --strict --verbose=2 DerivedData/Build/Products/Release/FadeOut.app
+          codesign -dr - DerivedData/Build/Products/Release/FadeOut.app 2>&1 | tee designated-requirement.txt
           ditto -c -k --sequesterRsrc --keepParent \
             DerivedData/Build/Products/Release/FadeOut.app FadeOut.app.zip
+          dmg_root="$RUNNER_TEMP/FadeOutDMG"
+          mkdir -p "$dmg_root"
+          ditto DerivedData/Build/Products/Release/FadeOut.app "$dmg_root/FadeOut.app"
+          ln -s /Applications "$dmg_root/Applications"
+          hdiutil create -volname "Fade Out" -srcfolder "$dmg_root" -ov -format UDZO \
+            "FadeOut-${GITHUB_REF_NAME#v}-universal.dmg"
           pkgbuild --component DerivedData/Build/Products/Release/FadeOut.app \
             --install-location /Applications --identifier com.howldev.fadeout.pkg \
             --version "${GITHUB_REF_NAME#v}" FadeOut-unsigned-universal.pkg
-      - name: Upload unsigned build
+      - name: Upload release build
         uses: actions/upload-artifact@v4
         with:
-          name: FadeOut-unsigned-universal
+          name: FadeOut-universal
           path: |
             FadeOut.app.zip
             FadeOut-unsigned-universal.pkg
+            FadeOut-*-universal.dmg
+            designated-requirement.txt
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" FadeOut.app.zip FadeOut-unsigned-universal.pkg --draft --title "$GITHUB_REF_NAME" --notes "Unsigned universal build. Sign and notarize before public distribution."
+        run: gh release create "$GITHUB_REF_NAME" FadeOut.app.zip FadeOut-unsigned-universal.pkg FadeOut-*-universal.dmg --draft --title "$GITHUB_REF_NAME" --notes "Universal Fade Out build. The app updates directly from the release DMG."
