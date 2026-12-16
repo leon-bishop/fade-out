@@ -8,6 +8,7 @@ public struct AudioProcess: Identifiable, Equatable {
     public let pid: pid_t
     public let bundleID: String
     public let isRunningOutput: Bool
+    public var outputIDs: Set<AudioObjectID> = []
 
     public init(id: AudioObjectID, pid: pid_t, bundleID: String,
                 isRunningOutput: Bool = false) {
@@ -22,6 +23,21 @@ public struct OutputDevice: Identifiable, Equatable {
     public let id: AudioObjectID
     public let uid: String
     public let name: String
+
+    var sampleRate: Double = 0
+    var outputChannels: Int = 0
+    var inputStreams: Int = 0
+
+    // A process-wide mixdown cannot preserve two independent output routes.
+    public static func route(for ids: Set<AudioObjectID>, in devices: [Self], fallback: Self) -> Self? {
+        guard !ids.isEmpty else { return fallback }
+        guard ids.count == 1 else { return nil }
+        return current(in: devices, defaultID: ids.first)
+    }
+
+    public static func current(in devices: [Self], defaultID: AudioObjectID?) -> Self? {
+        devices.first { $0.id != kAudioObjectUnknown && $0.id == defaultID }
+    }
 
     public init(id: AudioObjectID, uid: String, name: String) {
         self.id = id
@@ -99,29 +115,21 @@ enum HAL {
         return value as String
     }
 
-    static func hasOutput(_ device: AudioObjectID) -> Bool {
-        var property = address(kAudioDevicePropertyStreamConfiguration, scope: kAudioDevicePropertyScopeOutput)
-        var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(device, &property, 0, nil, &size) == noErr,
-              size >= MemoryLayout<AudioBufferList>.size else { return false }
-        let memory = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
-        defer { memory.deallocate() }
-        guard AudioObjectGetPropertyData(device, &property, 0, nil, &size, memory) == noErr else { return false }
-        let list = UnsafeMutableAudioBufferListPointer(
-            memory.assumingMemoryBound(to: AudioBufferList.self)
-        )
-        return list.contains { $0.mNumberChannels > 0 }
-    }
-
-    static func bufferCount(_ device: AudioObjectID, scope: AudioObjectPropertyScope) -> Int {
+    static func channels(_ device: AudioObjectID, scope: AudioObjectPropertyScope) -> Int {
         var property = address(kAudioDevicePropertyStreamConfiguration, scope: scope)
         var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(device, &property, 0, nil, &size) == noErr, size > 0 else { return 0 }
+        guard AudioObjectGetPropertyDataSize(device, &property, 0, nil, &size) == noErr,
+              size >= MemoryLayout<AudioBufferList>.size else { return 0 }
         let memory = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
         defer { memory.deallocate() }
         guard AudioObjectGetPropertyData(device, &property, 0, nil, &size, memory) == noErr else { return 0 }
-        return UnsafeMutableAudioBufferListPointer(memory.assumingMemoryBound(to: AudioBufferList.self)).count
+        let list = UnsafeMutableAudioBufferListPointer(
+            memory.assumingMemoryBound(to: AudioBufferList.self)
+        )
+        return list.reduce(0) { $0 + Int($1.mNumberChannels) }
     }
+
+
 }
 
 public enum AudioHardwareSnapshot {
@@ -193,17 +201,46 @@ public enum AudioHardwareSnapshot {
             let bundle = (try? HAL.string(id, kAudioProcessPropertyBundleID)) ?? ""
             let runningValue = (try? HAL.scalar(id, kAudioProcessPropertyIsRunningOutput,
                                                 as: UInt32.self)) ?? 0
-            return AudioProcess(id: id, pid: pid, bundleID: bundle,
-                                isRunningOutput: runningValue != 0)
+            var process = AudioProcess(id: id, pid: pid, bundleID: bundle, isRunningOutput: runningValue != 0)
+            process.outputIDs = Set((try? HAL.ids(id, kAudioProcessPropertyDevices,
+                                                   scope: kAudioDevicePropertyScopeOutput)) ?? [])
+            return process
         } ?? []
     }
 
     public static func outputDevices() -> [OutputDevice] {
         ((try? HAL.ids(HAL.system, kAudioHardwarePropertyDevices)) ?? []).compactMap { id in
-            guard HAL.hasOutput(id), let uid = try? HAL.string(id, kAudioDevicePropertyDeviceUID),
+            let channels = HAL.channels(id, scope: kAudioDevicePropertyScopeOutput)
+            guard channels > 0, let uid = try? HAL.string(id, kAudioDevicePropertyDeviceUID),
+                  let name = try? HAL.string(id, kAudioObjectPropertyName) else { return nil }
+            guard !uid.hasPrefix("com.howldev.fadeout."),
+                  let rate = try? HAL.scalar(id, kAudioDevicePropertyNominalSampleRate, as: Double.self),
+                  rate > 0, let inputs = try? HAL.ids(id, kAudioDevicePropertyStreams,
+                                                     scope: kAudioDevicePropertyScopeInput) else { return nil }
+            var device = OutputDevice(id: id, uid: uid, name: name)
+            device.sampleRate = rate
+            device.outputChannels = channels
+            device.inputStreams = inputs.count
+            return device
+        }
+    }
+
+    public static func microphones() -> [OutputDevice] {
+        ((try? HAL.ids(HAL.system, kAudioHardwarePropertyDevices)) ?? []).compactMap { id in
+            guard HAL.channels(id, scope: kAudioDevicePropertyScopeInput) > 0,
+                  let uid = try? HAL.string(id, kAudioDevicePropertyDeviceUID),
+                  !uid.hasPrefix("com.howldev.fadeout."),
                   let name = try? HAL.string(id, kAudioObjectPropertyName) else { return nil }
             return OutputDevice(id: id, uid: uid, name: name)
         }
+    }
+
+    public static func selectMicrophone(_ mic: OutputDevice) throws {
+        guard microphones().contains(mic) else { throw AudioEngineError.missingProperty("microphone") }
+        var id = mic.id
+        var property = HAL.address(kAudioHardwarePropertyDefaultInputDevice)
+        try HAL.check(AudioObjectSetPropertyData(HAL.system, &property, 0, nil,
+                      UInt32(MemoryLayout.size(ofValue: id)), &id), "Change Mac microphone")
     }
 
     public static func defaultOutputID() -> AudioObjectID? {
@@ -216,7 +253,8 @@ public final class CoreAudioEngine: AudioControlling {
     private let logger = Logger(subsystem: "com.howldev.fadeout", category: "AudioEngine")
     private struct Session {
         let processID: AudioObjectID
-        let outputID: AudioObjectID
+        let output: OutputDevice
+        let pid: pid_t
         let tapID: AudioObjectID
         let aggregateID: AudioObjectID
         let ioProc: AudioDeviceIOProcID
@@ -232,7 +270,7 @@ public final class CoreAudioEngine: AudioControlling {
             remove(processID: process.id)
             return
         }
-        if let session = sessions[process.id], session.outputID == output.id {
+        if let session = sessions[process.id], session.output == output, session.pid == process.pid {
             if FOGainHasFormatMismatch(session.gain) {
                 remove(processID: process.id)
                 throw AudioEngineError.unsupportedFormat
@@ -249,7 +287,7 @@ public final class CoreAudioEngine: AudioControlling {
         let description = CATapDescription(stereoMixdownOfProcesses: [process.id])
         description.name = "Fade Out \(process.bundleID)"
         description.isPrivate = true
-        description.muteBehavior = .muted
+        description.muteBehavior = .mutedWhenTapped
         var tap = AudioObjectID(kAudioObjectUnknown)
         var aggregate = AudioObjectID(kAudioObjectUnknown)
         var ioProc: AudioDeviceIOProcID?
@@ -262,7 +300,7 @@ public final class CoreAudioEngine: AudioControlling {
                 kAudioAggregateDeviceIsPrivateKey: true,
                 kAudioAggregateDeviceIsStackedKey: false,
                 kAudioAggregateDeviceMainSubDeviceKey: output.uid,
-                kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: output.uid]],
+                kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: output.uid, kAudioSubDeviceInputChannelsKey: 0]],
                 kAudioAggregateDeviceTapAutoStartKey: true,
                 kAudioAggregateDeviceTapListKey: [[
                     kAudioSubTapUIDKey: tapUID,
@@ -271,15 +309,23 @@ public final class CoreAudioEngine: AudioControlling {
             ]
             try HAL.check(AudioHardwareCreateAggregateDevice(config as CFDictionary, &aggregate), "Create aggregate device")
             let formats = try validatedFormats(aggregate, tap: tap)
-            let inputOffset = HAL.bufferCount(output.id, scope: kAudioDevicePropertyScopeInput)
+            // Some drivers ignore channels-in. Only enable the final process tap stream.
+            let streams = try HAL.ids(aggregate, kAudioDevicePropertyStreams, scope: kAudioDevicePropertyScopeInput)
+            guard !streams.isEmpty, streams.count == 1 || streams.count == output.inputStreams + 1 else {
+                throw AudioEngineError.unsupportedFormat
+            }
+            let inputOffset = streams.count - 1
             FOGainConfigure(state, UInt32(inputOffset), formats.input.mChannelsPerFrame,
                             formats.input.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0,
                             formats.output.mChannelsPerFrame,
                             formats.output.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0)
             try HAL.check(AudioDeviceCreateIOProcID(aggregate, FOGainIOProc, state, &ioProc), "Create audio callback")
-            try HAL.check(AudioDeviceStart(aggregate, ioProc), "Start audio")
             guard let ioProc else { throw AudioEngineError.missingProperty("audio callback") }
-            sessions[process.id] = Session(processID: process.id, outputID: output.id, tapID: tap,
+            if inputOffset > 0 {
+                try HAL.check(FOUseTapOnly(aggregate, ioProc, UInt32(streams.count)), "Disable microphone streams")
+            }
+            try HAL.check(AudioDeviceStart(aggregate, ioProc), "Start audio")
+            sessions[process.id] = Session(processID: process.id, output: output, pid: process.pid, tapID: tap,
                                            aggregateID: aggregate, ioProc: ioProc, gain: state)
             logger.info("Started fader session for process \(process.id, privacy: .public) on output \(output.name, privacy: .public), input offset \(inputOffset, privacy: .public), \(formats.input.mChannelsPerFrame, privacy: .public)→\(formats.output.mChannelsPerFrame, privacy: .public) channels")
         } catch {

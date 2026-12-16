@@ -65,9 +65,16 @@ struct MixerView: View {
     @AppStorage("layoutStyle") private var layoutStyle = "vertical"
     @AppStorage("stacksEnabled") private var stacksEnabled = false
 
-    private let ink = Color(red: 0.07, green: 0.14, blue: 0.105)
-    private let mutedInk = Color(red: 0.34, green: 0.40, blue: 0.35)
-    private let violet = Color(red: 0.105, green: 0.29, blue: 0.195)
+    @AppStorage("darkTheme") private var darkTheme = false
+
+    private var ink: Color { darkTheme ? Color(red: 0.91, green: 0.95, blue: 0.90) : Color(red: 0.07, green: 0.14, blue: 0.105) }
+    private var mutedInk: Color { darkTheme ? Color(red: 0.70, green: 0.78, blue: 0.71) : Color(red: 0.34, green: 0.40, blue: 0.35) }
+    private var violet: Color { darkTheme ? Color(red: 0.54, green: 0.79, blue: 0.63) : Color(red: 0.105, green: 0.29, blue: 0.195) }
+    private var onAccent: Color { darkTheme ? Color(red: 0.06, green: 0.14, blue: 0.10) : .white }
+    private var controlFill: Color { darkTheme ? violet.opacity(0.10) : .white.opacity(0.24) }
+    private var rowHighlight: Color { darkTheme ? violet.opacity(0.09) : .white.opacity(0.30) }
+    private var cardTop: Color { darkTheme ? Color(red: 0.14, green: 0.23, blue: 0.19) : Color(red: 0.965, green: 0.968, blue: 0.91) }
+    private var cardBottom: Color { darkTheme ? Color(red: 0.09, green: 0.16, blue: 0.13) : Color(red: 0.90, green: 0.93, blue: 0.85) }
     private let cyan = Color(red: 0.52, green: 0.61, blue: 0.43)
 
     private var isHorizontal: Bool { layoutStyle == "horizontal" }
@@ -129,7 +136,7 @@ struct MixerView: View {
         .frame(height: isHorizontal ? 190 : nil)
         .frame(minHeight: isHorizontal ? nil : 455)
         .foregroundStyle(ink)
-        .preferredColorScheme(.light)
+        .preferredColorScheme(darkTheme ? .dark : .light)
         .environment(\.controlActiveState, .active)
         .animation(.easeInOut(duration: 0.22), value: layoutStyle)
     }
@@ -147,7 +154,8 @@ struct MixerView: View {
 
     private var background: some View {
         LinearGradient(
-            colors: [
+            colors: darkTheme ? [Color(red: 0.10, green: 0.17, blue: 0.14),
+                                 Color(red: 0.05, green: 0.10, blue: 0.08)] : [
                 Color(red: 0.965, green: 0.965, blue: 0.91),
                 Color(red: 0.915, green: 0.94, blue: 0.875),
                 Color(red: 0.865, green: 0.91, blue: 0.835)
@@ -164,11 +172,66 @@ struct MixerView: View {
                 .font(.system(size: 14, weight: .semibold, design: .rounded))
                 .tracking(1.5)
             Spacer()
+            microphoneButton
+            themeButton
             updateButton
             stacksButton
             layoutButton
         }
         .padding(.horizontal, 2)
+    }
+
+    @State private var microphoneError: String?
+    @State private var microphones: [OutputDevice] = []
+    @State private var showingMicrophones = false
+
+    private var microphoneButton: some View {
+        Button {
+            microphones = AudioHardwareSnapshot.microphones()
+            microphoneError = nil
+            showingMicrophones = true
+        } label: {
+            Image(systemName: "mic")
+                .foregroundStyle(violet)
+                .frame(width: 28, height: 24)
+                .background(violet.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+        }
+        .buttonStyle(.plain)
+        .help("Choose the Mac microphone for Bluetooth calls")
+        .accessibilityLabel("Choose Mac microphone")
+        .popover(isPresented: $showingMicrophones) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Mac default microphone").font(.headline)
+                Text("For clearer Bluetooth audio, choose a separate mic and set Discord or Webex input to System Default.")
+                    .fixedSize(horizontal: false, vertical: true)
+                ForEach(microphones) { mic in
+                    Button(mic.name) {
+                        do {
+                            try AudioHardwareSnapshot.selectMicrophone(mic)
+                            showingMicrophones = false
+                        } catch { microphoneError = error.localizedDescription }
+                    }
+                }
+                if microphones.isEmpty { Text("No microphones available.") }
+                if let microphoneError { Text(microphoneError).foregroundStyle(.red) }
+            }
+            .frame(width: 245).padding()
+        }
+    }
+
+    private var themeButton: some View {
+        Button {
+            darkTheme.toggle()
+        } label: {
+            Image(systemName: darkTheme ? "sun.max" : "moon")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(violet)
+                .frame(width: 28, height: 24)
+                .background(violet.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+        }
+        .buttonStyle(.plain)
+        .help(darkTheme ? "Switch to light theme" : "Switch to dark theme")
+        .accessibilityLabel(darkTheme ? "Switch to light theme" : "Switch to dark theme")
     }
 
     private var stacksButton: some View {
@@ -181,9 +244,9 @@ struct MixerView: View {
         } label: {
             Image(systemName: stacksEnabled ? "square.stack.3d.up.fill" : "square.stack.3d.up")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(stacksEnabled ? Color.white : violet)
+                .foregroundStyle(stacksEnabled ? onAccent : violet)
                 .frame(width: 28, height: 24)
-                .background(stacksEnabled ? violet : .white.opacity(0.24),
+                .background(stacksEnabled ? violet : controlFill,
                             in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .stroke(violet.opacity(stacksEnabled ? 0 : 0.10), lineWidth: 0.7))
@@ -206,7 +269,7 @@ struct MixerView: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(violet)
                 .frame(width: 28, height: 24)
-                .background(.white.opacity(0.24),
+                .background(controlFill,
                             in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .stroke(violet.opacity(0.10), lineWidth: 0.7))
@@ -244,8 +307,8 @@ struct MixerView: View {
         .background(
             LinearGradient(
                 colors: [
-                    Color(red: 0.965, green: 0.968, blue: 0.91),
-                    Color(red: 0.90, green: 0.93, blue: 0.85)
+                    cardTop,
+                    cardBottom
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
@@ -279,7 +342,7 @@ struct MixerView: View {
                 Label(updates.isChecking ? "Checking…" : "Check for updates",
                       systemImage: updates.isChecking ? "clock" : "arrow.down.circle.fill")
                     .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(onAccent)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
                     .background(violet, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -333,14 +396,14 @@ struct MixerView: View {
         .background(
             LinearGradient(
                 colors: [
-                    Color(red: 0.965, green: 0.968, blue: 0.91),
-                    Color(red: 0.90, green: 0.93, blue: 0.85)
+                    cardTop,
+                    cardBottom
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
         )
-        .preferredColorScheme(.light)
+        .preferredColorScheme(darkTheme ? .dark : .light)
     }
 
     private var stacksHelpCard: some View {
@@ -363,8 +426,8 @@ struct MixerView: View {
         .background(
             LinearGradient(
                 colors: [
-                    Color(red: 0.965, green: 0.968, blue: 0.91),
-                    Color(red: 0.90, green: 0.93, blue: 0.85)
+                    cardTop,
+                    cardBottom
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
@@ -385,7 +448,7 @@ struct MixerView: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(violet)
                 .frame(width: 28, height: 24)
-                .background(.white.opacity(0.24), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .background(controlFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .stroke(violet.opacity(0.10), lineWidth: 0.7))
         }
@@ -419,8 +482,8 @@ struct MixerView: View {
         .background(
             LinearGradient(
                 colors: [
-                    Color(red: 0.965, green: 0.968, blue: 0.91),
-                    Color(red: 0.90, green: 0.93, blue: 0.85)
+                    cardTop,
+                    cardBottom
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
@@ -457,8 +520,8 @@ struct MixerView: View {
         .background(
             LinearGradient(
                 colors: [
-                    Color(red: 0.965, green: 0.968, blue: 0.91),
-                    Color(red: 0.90, green: 0.93, blue: 0.85)
+                    cardTop,
+                    cardBottom
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
@@ -477,6 +540,8 @@ struct MixerView: View {
                 Text("f a d e o u t")
                     .font(.system(size: 10.5, weight: .semibold, design: .rounded)).tracking(1.2)
                 Spacer()
+                microphoneButton
+                themeButton
                 updateButton
                 stacksButton
                 layoutButton
@@ -587,7 +652,7 @@ struct MixerView: View {
                 .lineLimit(1).foregroundStyle(ink).padding(.horizontal, 2)
         }
         .frame(width: compactChannelWidth, height: 140)
-        .background(hoveredAppID == group.id ? .white.opacity(0.34) : .clear)
+        .background(hoveredAppID == group.id ? rowHighlight : .clear)
         .overlay(alignment: .trailing) { Rectangle().fill(violet.opacity(0.08)).frame(width: 1) }
         .animation(.easeOut(duration: 0.12), value: hoveredAppID)
         .onHover { hovering in hoveredAppID = hovering ? group.id : nil }
@@ -644,7 +709,7 @@ struct MixerView: View {
                 .padding(.horizontal, 3)
         }
         .frame(width: compactChannelWidth, height: 140)
-        .background(hoveredAppID == row.id ? .white.opacity(0.34) : .clear)
+        .background(hoveredAppID == row.id ? rowHighlight : .clear)
         .overlay(alignment: .trailing) { Rectangle().fill(violet.opacity(0.08)).frame(width: 1) }
         .animation(.easeOut(duration: 0.12), value: hoveredAppID)
         .onHover { hovering in hoveredAppID = hovering ? row.id : nil }
@@ -707,7 +772,7 @@ struct MixerView: View {
             }
         }
         .padding(10)
-        .glassCard()
+        .glassCard(darkTheme: darkTheme)
         .layoutPriority(1)
     }
 
@@ -788,16 +853,16 @@ struct MixerView: View {
             Button { model.toggleMute(rows) } label: {
                 Image(systemName: volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(volume == 0 ? .white : violet)
+                    .foregroundStyle(volume == 0 ? onAccent : violet)
                     .frame(width: 25, height: 25)
-                    .background(volume == 0 ? AnyShapeStyle(violet) : AnyShapeStyle(.white.opacity(0.26)), in: Circle())
+                    .background(volume == 0 ? AnyShapeStyle(violet) : AnyShapeStyle(controlFill), in: Circle())
                     .overlay(Circle().stroke(violet.opacity(volume == 0 ? 0 : 0.13), lineWidth: 0.7))
             }
             .buttonStyle(.plain)
             .accessibilityLabel(volume == 0 ? "Unmute \(group.kind.title)" : "Mute \(group.kind.title)")
         }
         .padding(.horizontal, 9).padding(.vertical, 7)
-        .background(hoveredAppID == group.id ? .white.opacity(0.30) : .clear,
+        .background(hoveredAppID == group.id ? rowHighlight : .clear,
                     in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(alignment: .bottom) { Rectangle().fill(violet.opacity(0.08)).frame(height: 1) }
         .onHover { hovering in hoveredAppID = hovering ? group.id : nil }
@@ -858,16 +923,16 @@ struct MixerView: View {
             Button { model.toggleMute(row) } label: {
                 Image(systemName: row.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(row.volume == 0 ? .white : violet)
+                    .foregroundStyle(row.volume == 0 ? onAccent : violet)
                     .frame(width: 25, height: 25)
-                    .background(row.volume == 0 ? AnyShapeStyle(violet) : AnyShapeStyle(.white.opacity(0.26)), in: Circle())
+                    .background(row.volume == 0 ? AnyShapeStyle(violet) : AnyShapeStyle(controlFill), in: Circle())
                     .overlay(Circle().stroke(violet.opacity(row.volume == 0 ? 0 : 0.13), lineWidth: 0.7))
             }
             .buttonStyle(.plain)
             .accessibilityLabel(row.volume == 0 ? "Unmute \(row.name)" : "Mute \(row.name)")
         }
         .padding(.horizontal, 9).padding(.vertical, 6)
-        .background(hoveredAppID == row.id ? .white.opacity(0.30) : .clear,
+        .background(hoveredAppID == row.id ? rowHighlight : .clear,
                     in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(alignment: .bottom) { Rectangle().fill(violet.opacity(0.08)).frame(height: 1) }
         .animation(.easeOut(duration: 0.14), value: hoveredAppID)
@@ -904,7 +969,7 @@ struct MixerView: View {
                             if model.launchAtLogin {
                                 Image(systemName: "checkmark")
                                     .font(.system(size: 8, weight: .bold))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(onAccent)
                             }
                         }
                         .frame(width: 14, height: 14)
@@ -951,8 +1016,8 @@ struct MixerView: View {
 }
 
 private extension View {
-    func glassCard() -> some View {
-        background(.white.opacity(0.40), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    func glassCard(darkTheme: Bool) -> some View {
+        background(.white.opacity(darkTheme ? 0.06 : 0.40), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .stroke(Color(red: 0.10, green: 0.29, blue: 0.20).opacity(0.09), lineWidth: 0.7)
@@ -966,6 +1031,7 @@ private extension View {
 }
 
 private struct ForestFader: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Binding var value: Double
     let color: Color
 
@@ -979,7 +1045,7 @@ private struct ForestFader: View {
 
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(Color.white.opacity(0.42))
+                    .fill(colorScheme == .dark ? color.opacity(0.20) : .white.opacity(0.42))
                     .frame(height: 4)
                     .overlay {
                         Capsule().stroke(color.opacity(0.14), lineWidth: 0.65)
@@ -1022,6 +1088,7 @@ private struct ForestFader: View {
 }
 
 private struct VerticalForestFader: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Binding var value: Double
     let color: Color
     private let knobSize: CGFloat = 15
@@ -1034,7 +1101,7 @@ private struct VerticalForestFader: View {
 
             ZStack(alignment: .top) {
                 Capsule()
-                    .fill(Color.white.opacity(0.42))
+                    .fill(colorScheme == .dark ? color.opacity(0.20) : .white.opacity(0.42))
                     .frame(width: 4)
                     .overlay { Capsule().stroke(color.opacity(0.14), lineWidth: 0.65) }
 
@@ -1166,6 +1233,13 @@ private struct NativeScrollerStyler: NSViewRepresentable {
 }
 
 private final class ForestScroller: NSScroller {
+    private func forestTint(alpha: CGFloat) -> NSColor {
+        if effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua {
+            return NSColor(calibratedRed: 0.54, green: 0.79, blue: 0.63, alpha: alpha)
+        }
+        return NSColor(calibratedRed: 0.14, green: 0.34, blue: 0.24, alpha: alpha)
+    }
+
     override var isOpaque: Bool { false }
 
     override class func scrollerWidth(for controlSize: NSControl.ControlSize,
@@ -1203,7 +1277,7 @@ private final class ForestScroller: NSScroller {
             track.origin.x = slotRect.midX - 1.5
             track.size.width = 3
         }
-        NSColor(calibratedRed: 0.14, green: 0.34, blue: 0.24, alpha: 0.14).setFill()
+        forestTint(alpha: 0.14).setFill()
         NSBezierPath(roundedRect: track, xRadius: 1.5, yRadius: 1.5).fill()
     }
 
@@ -1217,7 +1291,7 @@ private final class ForestScroller: NSScroller {
             knob.origin.x = bounds.midX - 1.5
             knob.size.width = 3
         }
-        NSColor(calibratedRed: 0.14, green: 0.34, blue: 0.24, alpha: 0.68).setFill()
+        forestTint(alpha: 0.68).setFill()
         NSBezierPath(roundedRect: knob, xRadius: 1.5, yRadius: 1.5).fill()
     }
 }

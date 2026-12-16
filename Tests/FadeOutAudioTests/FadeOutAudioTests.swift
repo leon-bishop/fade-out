@@ -1,5 +1,5 @@
 import Foundation
-import FadeOutAudio
+@testable import FadeOutAudio
 import FadeOutDSP
 import Testing
 
@@ -65,6 +65,16 @@ struct FadeOutAudioTests {
     }
 
     @Test func visibilityExcludesNonAudioUtilitiesButKeepsSilentCapableApps() {
+        #expect(AppVisibilityPolicy.isHelperProcess(
+            bundleID: "com.hnc.Discord.Helper", name: "Discord Helper"))
+        #expect(!AppVisibilityPolicy.shouldShow(
+            bundleID: "com.hnc.Discord.Helper", name: "Discord Helper",
+            categoryIdentifier: "public.app-category.social-networking",
+            isActivelyProducingSound: true))
+        #expect(AppVisibilityPolicy.isHelperProcess(
+            bundleID: "com.spotify.client.helper", name: "Spotify Networking"))
+        #expect(!AppVisibilityPolicy.isHelperProcess(
+            bundleID: "com.hnc.Discord", name: "Discord"))
         #expect(!AppVisibilityPolicy.shouldShow(
             bundleID: "com.apple.Terminal", name: "Terminal",
             categoryIdentifier: "public.app-category.utilities"))
@@ -98,5 +108,49 @@ struct FadeOutAudioTests {
             bundleID: "com.apple.mail", name: "Mail",
             categoryIdentifier: "public.app-category.productivity",
             isActivelyProducingSound: true))
+    }
+}
+
+struct CallRouteTests {
+    let speaker = OutputDevice(id: 1, uid: "speaker", name: "Speaker")
+    let headset = OutputDevice(id: 2, uid: "bt", name: "Headset")
+
+    @Test func reconnectNeverPicksAnUnrelatedSpeaker() {
+        for _ in 0..<1000 {
+            #expect(OutputDevice.current(in: [speaker, headset], defaultID: 2) == headset)
+            #expect(OutputDevice.current(in: [speaker], defaultID: 2) == nil)
+            #expect(OutputDevice.current(in: [speaker], defaultID: nil) == nil)
+            #expect(OutputDevice.current(in: [], defaultID: 0) == nil)
+            #expect(OutputDevice.current(in: [headset, speaker], defaultID: 2) == headset)
+        }
+    }
+
+    @Test func sameIDProfileChangesInvalidateSession() {
+        var stereo = headset
+        stereo.sampleRate = 48000
+        stereo.outputChannels = 2
+        var call = stereo
+        for rate in [8000.0, 16000, 24000, 32000, 44100] {
+            call.sampleRate = rate
+            #expect(stereo != call)
+        }
+        call = stereo
+        call.outputChannels = 1
+        #expect(stereo != call)
+        call = stereo
+        call.inputStreams = 1
+        #expect(stereo != call)
+        #expect(headset != OutputDevice(id: 2, uid: "other", name: "Headset"))
+    }
+}
+
+extension CallRouteTests {
+    @Test func explicitDiscordOutputSurvivesDefaultChanges() {
+        let devices = [speaker, headset]
+        #expect(OutputDevice.route(for: [2], in: devices, fallback: speaker) == headset)
+        #expect(OutputDevice.route(for: [1], in: devices, fallback: headset) == speaker)
+        #expect(OutputDevice.route(for: [], in: devices, fallback: headset) == headset)
+        #expect(OutputDevice.route(for: [2], in: [speaker], fallback: speaker) == nil)
+        #expect(OutputDevice.route(for: [1, 2], in: devices, fallback: speaker) == nil)
     }
 }

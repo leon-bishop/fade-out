@@ -1,7 +1,23 @@
 #include "FadeOutDSP.h"
 #include <math.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
+
+OSStatus FOUseTapOnly(AudioObjectID device, AudioDeviceIOProcID proc, UInt32 count) {
+    if (count < 2 || count > 65536) return kAudioHardwareIllegalOperationError;
+    UInt32 size = offsetof(AudioHardwareIOProcStreamUsage, mStreamIsOn) + count * sizeof(UInt32);
+    AudioHardwareIOProcStreamUsage *usage = calloc(1, size);
+    if (!usage) return kAudioHardwareUnspecifiedError;
+    usage->mIOProc = (void *)proc;
+    usage->mNumberStreams = count;
+    usage->mStreamIsOn[count - 1] = 1;
+    AudioObjectPropertyAddress addr = {kAudioDevicePropertyIOProcStreamUsage,
+        kAudioDevicePropertyScopeInput, kAudioObjectPropertyElementMain};
+    OSStatus status = AudioObjectSetPropertyData(device, &addr, 0, NULL, size, usage);
+    free(usage);
+    return status;
+}
 
 void FOGainInit(FOGainState *state, float gain) {
     atomic_init(&state->targetGain, gain);
@@ -94,6 +110,17 @@ OSStatus FOGainIOProc(AudioObjectID device,
     const UInt32 frames = inputFrames < outputFrames ? inputFrames : outputFrames;
     if (frames == 0) return noErr;
 
+    for (UInt32 i = 0; i < inputBuffersNeeded + outputBuffersNeeded; ++i) {
+        bool source = i < inputBuffersNeeded;
+        const AudioBuffer *buffer = source ? &input->mBuffers[state->inputBufferOffset + i]
+                                           : &output->mBuffers[i - inputBuffersNeeded];
+        UInt32 stride = source ? inputBytesPerFrame : outputBytesPerFrame;
+        if (!buffer->mData || buffer->mNumberChannels != stride / sizeof(float) ||
+            buffer->mDataByteSize / stride < frames) {
+            atomic_store_explicit(&state->formatMismatch, true, memory_order_relaxed);
+            return noErr;
+        }
+    }
     const float target = atomic_load_explicit(&state->targetGain, memory_order_relaxed);
     float current = state->currentGain;
     for (UInt32 frame = 0; frame < frames; ++frame) {
@@ -111,7 +138,12 @@ OSStatus FOGainIOProc(AudioObjectID device,
             }
             const UInt32 srcIndex = state->inputNonInterleaved ? frame : frame * inputChannels + sourceChannel;
             const UInt32 dstIndex = state->outputNonInterleaved ? frame : frame * outputChannels + channel;
-            ((float *)dst->mData)[dstIndex] = ((const float *)src->mData)[srcIndex] * current;
+            float sample = ((const float *)src->mData)[srcIndex];
+            if (outputChannels == 1 && inputChannels == 2) {
+                const AudioBuffer *right = &input->mBuffers[state->inputBufferOffset + (state->inputNonInterleaved ? 1 : 0)];
+                sample = 0.5f * (sample + ((const float *)right->mData)[state->inputNonInterleaved ? frame : srcIndex + 1]);
+            }
+            ((float *)dst->mData)[dstIndex] = sample * current;
         }
     }
     state->currentGain = current;

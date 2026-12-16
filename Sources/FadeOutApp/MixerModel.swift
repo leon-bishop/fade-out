@@ -28,7 +28,9 @@ final class MixerModel: ObservableObject {
     private let monitor: AppMonitor
     private let settings: SettingsStore
     private var rememberedUnmuted: [String: Double] = [:]
+    private var retryAfter: [UInt32: (output: OutputDevice, time: TimeInterval, message: String)] = [:]
     private var observedProcesses: [AudioProcess] = []
+    private var mixerOwnerByProcess: [UInt32: String] = [:]
     private var lifecycleObservers: [NSObjectProtocol] = []
     private var followsSystemOutput: Bool
     private var didRequestCaptureThisLaunch = false
@@ -90,13 +92,16 @@ final class MixerModel: ObservableObject {
             process.bundleID != "com.howldev.fadeout" && process.pid != ProcessInfo.processInfo.processIdentifier
         }
         let removed = Set(observedProcesses.map(\.id)).subtracting(audible.map(\.id))
-        for id in removed { engine.remove(processID: id) }
+        for id in removed {
+            retryAfter[id] = nil
+            engine.remove(processID: id)
+        }
         observedProcesses = audible
         logger.info("HAL reports \(audible.count, privacy: .public) registered audio clients")
         if !audible.isEmpty { captureAccessRequest = nil }
         self.devices = devices
         if followsSystemOutput || selectedOutputUID.isEmpty || !devices.contains(where: { $0.uid == selectedOutputUID }) {
-            selectedOutputUID = devices.first(where: { $0.id == defaultID })?.uid ?? devices.first?.uid ?? ""
+            selectedOutputUID = OutputDevice.current(in: devices, defaultID: defaultID)?.uid ?? ""
         }
         rebuildRows()
         if hasReducedSound { requestCaptureAccessIfNeeded() }
@@ -111,12 +116,19 @@ final class MixerModel: ObservableObject {
             ($0.activationPolicy == .regular || $0.activationPolicy == .accessory) &&
                 !$0.isTerminated &&
                 $0.bundleIdentifier != "com.howldev.fadeout" &&
-                $0.bundleIdentifier != nil
+                $0.bundleIdentifier != nil &&
+                !AppVisibilityPolicy.isHelperProcess(
+                    bundleID: $0.bundleIdentifier ?? "",
+                    name: $0.localizedName ?? ""
+                )
         }
 
         var visible: [String: AppRow] = [:]
+        var owners: [UInt32: String] = [:]
         for process in observedProcesses {
             guard let identity = canonicalIdentity(for: process, among: runningApps) else { continue }
+            guard !isHelperIdentity(bundleID: identity.bundleID, name: identity.name) else { continue }
+            owners[process.id] = identity.bundleID
             let category = identity.app.flatMap(appCategoryIdentifier(for:))
             guard AppVisibilityPolicy.shouldShow(bundleID: identity.bundleID,
                                                    name: identity.name,
@@ -142,10 +154,9 @@ final class MixerModel: ObservableObject {
         for app in runningApps {
             guard let bundleID = app.bundleIdentifier, visible[bundleID] == nil else { continue }
             let name = app.localizedName ?? bundleID
+            guard !isHelperIdentity(bundleID: bundleID, name: name) else { continue }
             let category = appCategoryIdentifier(for: app)
-            let normalizedIdentity = "\(bundleID) \(name)".lowercased()
-            let helperMarkers = [" helper", "networking", "renderer", "web content", "gpu process"]
-            guard !helperMarkers.contains(where: normalizedIdentity.contains) else { continue }
+            guard !AppVisibilityPolicy.isHelperProcess(bundleID: bundleID, name: name) else { continue }
             let normalizedCategory = category?.lowercased() ?? ""
             let isKnownPlayer = MusicAppDirectory.contains(bundleID: bundleID, name: name)
             let isMusicCategory = normalizedCategory.contains("music") || normalizedCategory.contains("audio")
@@ -164,10 +175,22 @@ final class MixerModel: ObservableObject {
             )
         }
 
+        mixerOwnerByProcess = owners
         rows = visible.values.sorted {
             if $0.sortPriority != $1.sortPriority { return $0.sortPriority < $1.sortPriority }
             return $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
+    }
+
+    /// Core Audio and AppKit do not always agree on helper metadata. Keep this final guard in
+    /// the row builder so a helper can never escape as its own channel on unusual app bundles.
+    private func isHelperIdentity(bundleID: String, name: String) -> Bool {
+        let identity = "\(bundleID) \(name)".lowercased()
+        let markers = [
+            " helper", ".helper", "networking", "renderer", "web content", "webcontent",
+            "gpu process", ".gpu", "graphics and media"
+        ]
+        return markers.contains(where: identity.contains)
     }
 
     private func canonicalIdentity(for process: AudioProcess, among apps: [NSRunningApplication])
@@ -225,9 +248,7 @@ final class MixerModel: ObservableObject {
         }
 
         // Unresolved renderer/helper processes should never become duplicate mixer rows.
-        let helperIdentity = (directName + " " + process.bundleID).lowercased()
-        let helperMarkers = ["graphics and media", " helper", "renderer", "web content", "gpu process"]
-        if helperMarkers.contains(where: helperIdentity.contains) { return nil }
+        if AppVisibilityPolicy.isHelperProcess(bundleID: process.bundleID, name: directName) { return nil }
 
         // A HAL client that cannot be resolved to a regular .app is a daemon/process, not a
         // mixer channel (for example assistantd or com.apple.accessibility.heard).
@@ -237,21 +258,6 @@ final class MixerModel: ObservableObject {
     private func appCategoryIdentifier(for app: NSRunningApplication) -> String? {
         guard let url = app.bundleURL, let bundle = Bundle(url: url) else { return nil }
         return bundle.object(forInfoDictionaryKey: "LSApplicationCategoryType") as? String
-    }
-
-    private func appBundleID(for process: AudioProcess, among bundleIDs: [String]? = nil) -> String? {
-        let candidates = bundleIDs ?? rows.map(\.bundleID)
-        let runningBundleID = NSRunningApplication(processIdentifier: process.pid)?.bundleIdentifier
-        let owningBundleID = owningApplicationBundleID(for: process.pid)
-        for identifier in [owningBundleID, process.bundleID, runningBundleID].compactMap({ $0 }).filter({ !$0.isEmpty }) {
-            if candidates.contains(identifier) { return identifier }
-            if let owner = candidates
-                .filter({ identifier.hasPrefix($0 + ".") })
-                .max(by: { $0.count < $1.count }) {
-                return owner
-            }
-        }
-        return nil
     }
 
     private func owningApplicationBundleID(for pid: pid_t) -> String? {
@@ -467,14 +473,36 @@ final class MixerModel: ObservableObject {
         var firstError: String?
         var mappedCount = 0
         for process in observedProcesses {
-            guard let bundleID = appBundleID(for: process),
-                  let row = rows.first(where: { $0.bundleID == bundleID }) else { continue }
+            guard let bundleID = mixerOwnerByProcess[process.id],
+                  let row = rows.first(where: { $0.bundleID == bundleID }) else {
+                engine.remove(processID: process.id)
+                continue
+            }
+            let route = followsSystemOutput
+                ? OutputDevice.route(for: process.outputIDs, in: devices, fallback: output)
+                : output
+            guard let route else {
+                engine.remove(processID: process.id)
+                if row.volume * masterVolume < 0.9999 && firstError == nil {
+                    firstError = "\(row.name) is using an unavailable or multiple outputs. Mixing paused."
+                }
+                continue
+            }
+            let now = ProcessInfo.processInfo.systemUptime
+            if let retry = retryAfter[process.id], retry.output == route, now < retry.time,
+               row.volume * masterVolume < 0.9999 {
+                if firstError == nil { firstError = retry.message }
+                continue
+            }
+            retryAfter[process.id] = nil
             mappedCount += 1
             do {
-                try engine.setGain(Float(row.volume * masterVolume), for: process, output: output)
+                try engine.setGain(Float(row.volume * masterVolume), for: process, output: route)
             } catch {
                 engine.remove(processID: process.id)
-                if firstError == nil { firstError = "\(row.name): \(error.localizedDescription)" }
+                let message = "\(row.name): \(error.localizedDescription)"
+                retryAfter[process.id] = (route, now + 3, message)
+                if firstError == nil { firstError = message }
             }
         }
         logger.info("Mapped \(mappedCount, privacy: .public) of \(self.observedProcesses.count, privacy: .public) active processes to app rows")

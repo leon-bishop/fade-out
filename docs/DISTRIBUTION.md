@@ -6,7 +6,7 @@ The release workflow builds a universal `arm64` and `x86_64` app. Until an Apple
 
 Fade Out checks the repository's latest GitHub Release directly, using an ephemeral session that bypasses local and remote URL caches so devices resolve the current release rather than a stale redirect. A release is updateable when its tag contains a newer semantic version and it includes a DMG whose name ends in `-universal.dmg`. The app downloads that DMG, verifies its HTTP response, bundle identifier, version, and code-signing integrity, then installs and relaunches itself. No appcast or Sparkle key is required.
 
-Tag releases with an increasing version such as `v1.3.3`. The version in the app bundle must match the tag without the leading `v`.
+Tag releases with an increasing version such as `v1.3.4`. The version in the app bundle must match the tag without the leading `v`.
 
 For distribution, configure an Apple Developer ID Application certificate in CI, build with the `Developer ID` signing identity and hardened runtime, then submit the ZIP with `xcrun notarytool submit --wait`. Staple the resulting ticket with `xcrun stapler staple FadeOut.app`, verify with `spctl --assess --type execute -v FadeOut.app`, and create the final ZIP from the stapled app. Keep credentials in encrypted repository secrets. Do not publish a download as signed until verification succeeds.
 

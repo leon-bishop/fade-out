@@ -43,5 +43,26 @@ int main(void) {
     assert(multichannel[2] == 1.0f && multichannel[3] == 2.0f);
     assert(!state.formatMismatch);
     puts("Duplex multichannel routing: passed");
+    float mono[2] = {0};
+    duplexOutput.buffers[0] = (AudioBuffer){1, sizeof(mono), mono};
+    duplexInput.buffers[0].mData = NULL; // disabled physical microphone
+    duplexInput.buffers[1] = input.buffers[0];
+    for (int i = 0; i < 100000; ++i) {
+        FOGainInit(&state, 1);
+        FOGainConfigure(&state, 1, 2, false, 1, false);
+        FOGainIOProc(0, &time, (const AudioBufferList *)&duplexInput, &time,
+                     (AudioBufferList *)&duplexOutput, &time, &state);
+        assert(!state.formatMismatch && mono[0] == 1.5f && mono[1] == 3.5f);
+        FOGainConfigure(&state, 0, 2, true, 1, false);
+        output.buffers[1].mDataByteSize = sizeof(right);
+        FOGainIOProc(0, &time, (const AudioBufferList *)&output, &time,
+                     (AudioBufferList *)&duplexOutput, &time, &state);
+        assert(!state.formatMismatch && mono[0] == 1.5f && mono[1] == 3.5f);
+        output.buffers[1].mDataByteSize = sizeof(float);
+        FOGainIOProc(0, &time, (const AudioBufferList *)&output, &time,
+                     (AudioBufferList *)&duplexOutput, &time, &state);
+        assert(state.formatMismatch && mono[0] == 0 && mono[1] == 0);
+    }
+    puts("100000 mono, planar, disabled mic and truncated buffer cycles: passed");
     return 0;
 }

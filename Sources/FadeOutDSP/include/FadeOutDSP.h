@@ -16,6 +16,7 @@ typedef struct {
     bool outputNonInterleaved;
 } FOGainState;
 
+OSStatus FOUseTapOnly(AudioObjectID device, AudioDeviceIOProcID _Nonnull proc, UInt32 count);
 void FOGainInit(FOGainState * _Nonnull state, float gain);
 void FOGainConfigure(FOGainState * _Nonnull state, UInt32 inputBufferOffset,
                      UInt32 inputChannels, bool inputNonInterleaved,
