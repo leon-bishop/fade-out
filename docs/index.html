@@ -629,23 +629,6 @@ html.js .reveal.is-visible {opacity:1;transform:translateY(0)}
       toggle.setAttribute('aria-label',active?'Show list mixer':'Show vertical faders');
     });
   });
-  // The button always starts with a working, published direct DMG link in
-  // the HTML. Keep it usable even if GitHub's API is delayed or unavailable.
-  // Upgrade it automatically when a newer published release has a DMG.
-  const downloadLink=document.querySelector('.download-button.resonance');
-  if(downloadLink){
-    fetch('https://api.github.com/repos/Leon-Bishop/fade-out/releases/latest',
-          {headers:{Accept:'application/vnd.github+json'}})
-      .then(response=>{if(!response.ok)throw new Error('Release unavailable');return response.json();})
-      .then(release=>{
-        if(release.draft)return;
-        const dmg=(release.assets||[]).find(asset=>asset.name.toLowerCase().endsWith('.dmg') && asset.browser_download_url);
-        if(!dmg)return;
-        downloadLink.href=dmg.browser_download_url;
-        downloadLink.setAttribute('aria-label','Download Fade Out '+release.tag_name+' DMG for macOS');
-        downloadLink.title='Download '+dmg.name;
-      }).catch(()=>{/* Keep the already-published direct DMG URL. */});
-  }
   const reveals=[...document.querySelectorAll('.reveal')];
   if(!('IntersectionObserver' in window)||window.matchMedia('(prefers-reduced-motion: reduce)').matches){reveals.forEach(el=>el.classList.add('is-visible'));}
   else {const observer=new IntersectionObserver(entries=>{entries.forEach(entry=>{if(entry.isIntersecting){entry.target.classList.add('is-visible');observer.unobserve(entry.target);}})},{threshold:0.08,rootMargin:'0px 0px 60px 0px'});reveals.forEach(el=>observer.observe(el));}
