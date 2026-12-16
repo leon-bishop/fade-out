@@ -35,6 +35,7 @@ jobs:
           ln -s /Applications "$dmg_root/Applications"
           hdiutil create -volname "Fade Out" -srcfolder "$dmg_root" -ov -format UDZO \
             "FadeOut-${GITHUB_REF_NAME#v}-universal.dmg"
+          cp "FadeOut-${GITHUB_REF_NAME#v}-universal.dmg" FadeOut-latest-universal.dmg
           pkgbuild --component DerivedData/Build/Products/Release/FadeOut.app \
             --install-location /Applications --identifier com.howldev.fadeout.pkg \
             --version "${GITHUB_REF_NAME#v}" FadeOut-unsigned-universal.pkg
